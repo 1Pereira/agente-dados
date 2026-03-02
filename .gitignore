@@ -3,7 +3,7 @@ venv/
 __pycache__/
 graficos/
 uploads/
-relatorio_final.md
+relatorio*.md
 *.pyc
 
 frontend/node_modules/
