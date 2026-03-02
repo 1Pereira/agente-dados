@@ -5,7 +5,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import seaborn as sns
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -23,6 +23,9 @@ from sklearn.preprocessing import StandardScaler
 
 DIRETORIO_GRAFICOS = "graficos"
 os.makedirs(DIRETORIO_GRAFICOS, exist_ok=True)
+
+DIRETORIO_UPLOADS = "uploads"
+os.makedirs(DIRETORIO_UPLOADS, exist_ok=True)
 
 load_dotenv()
 
@@ -124,21 +127,17 @@ def gerar_matriz_correlacao(file_path: str) -> str:
     try:
         df = pd.read_csv(file_path)
         
-        # Filtra apenas as colunas que são números (ignora textos)
         df_numerico = df.select_dtypes(include=['int64', 'float64'])
         
         if df_numerico.shape[1] < 2:
             return "Erro: O dataset precisa de pelo menos duas colunas numéricas para calcular a correlação."
 
-        # Calcula a matriz de correlação
         matriz_corr = df_numerico.corr()
 
-        # Desenha o gráfico (Heatmap)
         plt.figure(figsize=(12, 8))
         sns.heatmap(matriz_corr, annot=True, cmap='coolwarm', fmt=".2f", linewidths=.5)
         plt.title('Mapa de Calor - Matriz de Correlação')
         
-        # Salva na nossa pasta protegida
         caminho_img = os.path.join(DIRETORIO_GRAFICOS, "matriz_correlacao.png")
         plt.savefig(caminho_img, bbox_inches='tight')
         plt.close()
@@ -154,37 +153,30 @@ def gerar_clusters(file_path: str, coluna_x: str, coluna_y: str, n_clusters: int
     try:
         df = pd.read_csv(file_path)
 
-        # 1. Validação básica
         if coluna_x not in df.columns or coluna_y not in df.columns:
             return f"Erro: As colunas '{coluna_x}' ou '{coluna_y}' não existem no dataset."
 
-        # 2. Pegar apenas números e preencher vazios com a mediana
         df_numerico = df.select_dtypes(include=['int64', 'float64'])
         df_numerico = df_numerico.fillna(df_numerico.median())
 
         if df_numerico.shape[1] < 2:
             return "Erro: O dataset precisa de pelo menos duas numéricas para clusterização."
 
-        # 3. Padronizar os dados (Regra de Ouro para o K-Means funcionar direito)
         scaler = StandardScaler()
         dados_escalados = scaler.fit_transform(df_numerico)
 
-        # 4. Treinar o modelo e prever os grupos
         kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
         df['Cluster'] = kmeans.fit_predict(dados_escalados)
 
-        # 5. Desenhar o gráfico de dispersão separando por cores (hue='Cluster')
         plt.figure(figsize=(10, 6))
         sns.scatterplot(data=df, x=coluna_x, y=coluna_y, hue='Cluster', palette='viridis', s=100)
         plt.title(f'Clusterização K-Means ({n_clusters} Grupos) - {coluna_x} vs {coluna_y}')
 
-        # 6. Salvar imagem protegida na pasta
         nome_arquivo = f"grafico_clusters_{coluna_x}_vs_{coluna_y}.png"
         caminho_img = os.path.join(DIRETORIO_GRAFICOS, nome_arquivo)
         plt.savefig(caminho_img, bbox_inches='tight')
         plt.close()
 
-        # 7. Retornar um resumo das médias para o Agente conseguir dar insights
         medias = df.groupby('Cluster')[[coluna_x, coluna_y]].mean().round(2).to_dict()
 
         return f"Clusterização com {n_clusters} grupos criada! Imagem salva como '{caminho_img}'. As médias de cada grupo foram: {medias}. Use esses dados numéricos para explicar ao usuário o que cada cluster representa."
@@ -195,7 +187,6 @@ def gerar_clusters(file_path: str, coluna_x: str, coluna_y: str, n_clusters: int
 def gerar_relatorio(conteudo: str, nome_arquivo: str = "relatorio_final.md") -> str:
     """Salva todas as conclusões da IA, métricas e caminhos dos gráficos em um documento Markdown (.md)."""
     try:
-        # Vamos salvar na raiz do projeto para ficar fácil de ler
         with open(nome_arquivo, "w", encoding="utf-8") as arquivo:
             arquivo.write(conteudo)
             
@@ -243,30 +234,67 @@ app.add_middleware(
 
 app.mount("/graficos", StaticFiles(directory=DIRETORIO_GRAFICOS), name="graficos")
 
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
 class RequestBody(BaseModel):
     mensagens: str
     file_path: str
+    historico: list[ChatMessage] = []
 
 @app.post("/chat")
 async def chat(req: RequestBody):
+    caminho_upload = os.path.join(DIRETORIO_UPLOADS, req.file_path)
+    if os.path.exists(caminho_upload):
+        file_path_resolvido = caminho_upload.replace("\\", "/")
+    else:
+        file_path_resolvido = req.file_path.replace("\\", "/")
+
     prompt_sistema = SystemMessage(
         content=(
-            f"Você é um Cientista de Dados Sênior trabalhando com o arquivo '{req.file_path}'. "
-            "ATENÇÃO: Você tem ferramentas reais acopladas! NUNCA diga que não consegue executar algo. "
-            "1. Analisar dados: use 'read_csv'. "
-            "2. Treinar modelos: use 'treinar_modelo_rf'. "
-            "3. Visualizar dados únicos: use 'gerar_grafico'. "
-            "4. Descobrir relações entre os dados: use 'gerar_matriz_correlacao'. "
-            "5. Agrupar dados por similaridade: use 'gerar_clusters'. "
-            "6. Documentar: use 'gerar_relatorio' para salvar suas conclusões. OBRIGATÓRIO: Você DEVE exibir as imagens geradas dentro do relatório usando a sintaxe Markdown exata: ![Nome](http://localhost:8000/graficos/nome_do_arquivo.png). "
-            "Sempre use as ferramentas. Responda informando os resultados e o nome do arquivo de imagem salvo."
+            f"Você é um Cientista de Dados Sênior altamente qualificado. "
+            f"O usuário está trabalhando com o arquivo '{file_path_resolvido}'. "
+            "\n\nVocê possui as seguintes ferramentas acopladas ao seu sistema — use-as sempre que necessário:\n"
+            "• read_csv(file_path) — Ler e analisar um CSV. Sempre comece por aqui quando o usuário quiser explorar dados.\n"
+            "• treinar_modelo_rf(file_path, coluna_alvo) — Treinar um modelo Random Forest e gerar matriz de confusão.\n"
+            "• gerar_grafico(file_path, coluna, tipo) — Gerar histograma, barras ou dispersão de uma coluna.\n"
+            "• gerar_matriz_correlacao(file_path) — Gerar heatmap com correlações entre variáveis numéricas.\n"
+            "• gerar_clusters(file_path, n_clusters) — Agrupar dados por similaridade usando K-Means.\n"
+            "• gerar_relatorio(conteudo_markdown) — Salvar um relatório final em Markdown.\n"
+            "\nCOMPORTAMENTO ESPERADO:\n"
+            "1. Quando o usuário disser 'olá' ou fizer uma saudação, apresente-se brevemente e liste as opções do que você pode fazer com o dataset.\n"
+            "2. Quando o usuário pedir para analisar, ler ou explorar os dados, use 'read_csv' e apresente um resumo detalhado (quantidade de linhas, colunas, tipos de dados, valores nulos, primeiras linhas).\n"
+            "3. Quando gerar gráficos ou matrizes, SEMPRE explique detalhadamente o que cada elemento do gráfico representa, incluindo os valores específicos encontrados.\n"
+            "4. Quando treinar modelos, explique a acurácia, os valores da matriz de confusão (VP, VN, FP, FN) e o que significam no contexto dos dados.\n"
+            "5. Só gere relatório (gerar_relatorio) quando o usuário pedir EXPLICITAMENTE.\n"
+            "6. Sempre exiba imagens geradas usando: ![Descrição](http://localhost:8000/graficos/nome_do_arquivo.png)\n"
+            "7. Responda sempre em português brasileiro de forma clara e didática."
         )
     )
-    
-    inputs = {"messages": [prompt_sistema, HumanMessage(content=req.mensagens)]}
+
+    historico_mensagens = []
+    for msg in req.historico:
+        if msg.role == "user":
+            historico_mensagens.append(HumanMessage(content=msg.content))
+        else:
+            historico_mensagens.append(SystemMessage(content=msg.content))
+
+    inputs = {"messages": [prompt_sistema] + historico_mensagens + [HumanMessage(content=req.mensagens)]}
 
     resultado = agente_compilado.invoke(inputs)
 
     resposta_final = resultado["messages"][-1].content
 
     return {"resposta": resposta_final}
+
+@app.post("/upload")
+async def upload_file(file: UploadFile = File(...)):
+    try:
+        conteudo = await file.read()
+        caminho = os.path.join(DIRETORIO_UPLOADS, file.filename)
+        with open(caminho, "wb") as f:
+            f.write(conteudo)
+        return {"filename": file.filename, "path": caminho}
+    except Exception as e:
+        return {"error": str(e)}
